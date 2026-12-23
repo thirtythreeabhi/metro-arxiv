@@ -44,14 +44,16 @@ import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.InvertColors
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.TextDecrease
-import androidx.compose.material.icons.outlined.TextIncrease
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -128,6 +130,7 @@ fun ReaderScreen(
     var invertPdf by remember { mutableStateOf(prefs.getBoolean("reader_invert_pdf", false)) }
     var isDownloading by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
+    var showMenu by remember { mutableStateOf(false) }
     var noteDraft by remember { mutableStateOf("") }
     var selectedMode by remember(initialModeParam) {
         mutableStateOf(
@@ -213,74 +216,27 @@ fun ReaderScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
+                    if (hasHtml && hasPdf) {
+                        TextButton(
+                            onClick = {
+                                selectedMode = if (activeMode == ReaderMode.HTML) {
+                                    ReaderMode.PDF
+                                } else {
+                                    ReaderMode.HTML
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) {
+                            Text(
+                                text = if (activeMode == ReaderMode.HTML) "PDF" else "HTML",
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+
                     paper?.let { currentPaper ->
                         val isSeen = currentPaper.readState == ReadState.READ
-                        IconButton(
-                            onClick = {
-                                scope.launch {
-                                    val next = if (isSeen) ReadState.UNREAD else ReadState.READ
-                                    paperDao.updateReadState(currentPaper.arxivId, next)
-                                    snackbarHostState.showSnackbar(
-                                        if (next == ReadState.READ) {
-                                            "Marked as seen (moved to History)"
-                                        } else {
-                                            "Restored to Feed"
-                                        }
-                                    )
-                                }
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Done,
-                                contentDescription = if (isSeen) "Restore to Feed" else "Mark as seen",
-                                tint = if (isSeen) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val shareText = buildString {
-                                    append(currentPaper.title)
-                                    append("\nhttps://arxiv.org/abs/")
-                                    append(currentPaper.arxivId)
-                                    if (currentPaper.personalNote.isNotBlank()) {
-                                        append("\n\nNote: ")
-                                        append(currentPaper.personalNote)
-                                    }
-                                }
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, currentPaper.title)
-                                    putExtra(Intent.EXTRA_TEXT, shareText)
-                                }
-                                context.startActivity(Intent.createChooser(intent, "Share paper"))
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Share,
-                                contentDescription = "Share paper",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                noteDraft = currentPaper.personalNote
-                                showNoteDialog = true
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.EditNote,
-                                contentDescription = "Personal note",
-                                tint = if (currentPaper.personalNote.isNotBlank()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
                         IconButton(
                             onClick = {
                                 scope.launch {
@@ -306,77 +262,155 @@ fun ReaderScreen(
                                 }
                             )
                         }
-                    }
-                    if (activeMode == ReaderMode.HTML || activeMode == null) {
-                        TextButton(
-                            onClick = {
-                                val next = !useSerif
-                                useSerif = next
-                                prefs.edit().putBoolean("reader_use_serif", next).apply()
-                            },
-                            contentPadding = PaddingValues(horizontal = 6.dp)
-                        ) {
-                            Text(
-                                text = if (useSerif) "Serif" else "Sans",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontFamily = if (useSerif) FontFamily.Serif else FontFamily.SansSerif
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val next = (fontZoom - 10).coerceAtLeast(70)
-                                fontZoom = next
-                                prefs.edit().putInt("reader_font_zoom", next).apply()
+
+                        Box {
+                            IconButton(onClick = { showMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.MoreVert,
+                                    contentDescription = "Reader options"
+                                )
                             }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.TextDecrease,
-                                contentDescription = "Decrease font size"
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                val next = (fontZoom + 10).coerceAtMost(180)
-                                fontZoom = next
-                                prefs.edit().putInt("reader_font_zoom", next).apply()
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.TextIncrease,
-                                contentDescription = "Increase font size"
-                            )
-                        }
-                    }
-                    if (activeMode == ReaderMode.PDF) {
-                        IconButton(
-                            onClick = {
-                                val next = !invertPdf
-                                invertPdf = next
-                                prefs.edit().putBoolean("reader_invert_pdf", next).apply()
-                            }
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.InvertColors,
-                                contentDescription = if (invertPdf) "Normal PDF colors" else "Invert PDF colors",
-                                tint = if (invertPdf) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            DropdownMenu(
+                                expanded = showMenu,
+                                onDismissRequest = { showMenu = false }
+                            ) {
+                                if (activeMode == ReaderMode.HTML || activeMode == null) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                                    ) {
+                                        TextButton(
+                                            onClick = {
+                                                val next = (fontZoom - 10).coerceAtLeast(70)
+                                                fontZoom = next
+                                                prefs.edit().putInt("reader_font_zoom", next).apply()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text("A−")
+                                        }
+                                        Text(
+                                            text = "$fontZoom%",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        TextButton(
+                                            onClick = {
+                                                val next = (fontZoom + 10).coerceAtMost(180)
+                                                fontZoom = next
+                                                prefs.edit().putInt("reader_font_zoom", next).apply()
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) {
+                                            Text("A+")
+                                        }
+                                    }
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = if (useSerif) "Font: Serif (tap for Sans)" else "Font: Sans (tap for Serif)",
+                                                fontFamily = if (useSerif) FontFamily.Serif else FontFamily.SansSerif
+                                            )
+                                        },
+                                        onClick = {
+                                            val next = !useSerif
+                                            useSerif = next
+                                            prefs.edit().putBoolean("reader_use_serif", next).apply()
+                                        }
+                                    )
+                                    HorizontalDivider()
                                 }
-                            )
-                        }
-                    }
-                    if (hasHtml && hasPdf) {
-                        TextButton(
-                            onClick = {
-                                selectedMode = if (activeMode == ReaderMode.HTML) {
-                                    ReaderMode.PDF
-                                } else {
-                                    ReaderMode.HTML
+
+                                if (activeMode == ReaderMode.PDF) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (invertPdf) "Normal PDF colors" else "Invert PDF colors")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.InvertColors,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            val next = !invertPdf
+                                            invertPdf = next
+                                            prefs.edit().putBoolean("reader_invert_pdf", next).apply()
+                                            showMenu = false
+                                        }
+                                    )
+                                    HorizontalDivider()
                                 }
+
+                                DropdownMenuItem(
+                                    text = { Text(if (isSeen) "Restore to Feed" else "Mark as seen") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Done,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        scope.launch {
+                                            val next = if (isSeen) ReadState.UNREAD else ReadState.READ
+                                            paperDao.updateReadState(currentPaper.arxivId, next)
+                                            snackbarHostState.showSnackbar(
+                                                if (next == ReadState.READ) {
+                                                    "Marked as seen (moved to History)"
+                                                } else {
+                                                    "Restored to Feed"
+                                                }
+                                            )
+                                        }
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(if (currentPaper.personalNote.isBlank()) "Add note" else "Edit note")
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.EditNote,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        noteDraft = currentPaper.personalNote
+                                        showNoteDialog = true
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Share paper") },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Share,
+                                            contentDescription = null
+                                        )
+                                    },
+                                    onClick = {
+                                        showMenu = false
+                                        val shareText = buildString {
+                                            append(currentPaper.title)
+                                            append("\nhttps://arxiv.org/abs/")
+                                            append(currentPaper.arxivId)
+                                            if (currentPaper.personalNote.isNotBlank()) {
+                                                append("\n\nNote: ")
+                                                append(currentPaper.personalNote)
+                                            }
+                                        }
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "text/plain"
+                                            putExtra(Intent.EXTRA_SUBJECT, currentPaper.title)
+                                            putExtra(Intent.EXTRA_TEXT, shareText)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share paper"))
+                                    }
+                                )
                             }
-                        ) {
-                            Text(if (activeMode == ReaderMode.HTML) "PDF" else "HTML")
                         }
                     }
                 }
@@ -536,6 +570,16 @@ private fun OfflineHtmlReader(
                       pre, code, blockquote, table, .ltx_framed, .ltx_note {
                         background-color: $surfaceHex !important;
                         color: $fgHex !important;
+                      }
+                      table {
+                        border-collapse: collapse !important;
+                        width: 100% !important;
+                        display: block !important;
+                        overflow-x: auto !important;
+                      }
+                      th, td {
+                        padding: 6px 8px !important;
+                        border-bottom: 1px solid rgba(128,128,128,0.28) !important;
                       }
                     </style>
                 """.trimIndent()
