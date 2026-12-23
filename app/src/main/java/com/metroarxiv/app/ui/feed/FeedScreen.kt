@@ -1,6 +1,9 @@
 package com.metroarxiv.app.ui.feed
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -76,10 +79,14 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,12 +98,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -143,6 +153,7 @@ fun FeedScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
     val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
 
     var notePaper by remember { mutableStateOf<PaperEntity?>(null) }
     var noteDraft by remember { mutableStateOf("") }
@@ -319,84 +330,102 @@ fun FeedScreen(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = listTopPadding,
-                    bottom = listBottomPadding
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            PullToRefreshBox(
+                isRefreshing = isSyncing,
+                onRefresh = viewModel::syncNow,
+                modifier = Modifier.fillMaxSize()
             ) {
-                items(
-                    items = filteredPapers,
-                    key = { it.arxivId },
-                    contentType = { "paper" }
-                ) { paper ->
-                    PaperCard(
-                        paper = paper,
-                        styles = cardStyles,
-                        isDownloading = paper.arxivId in downloadingIds,
-                        onRead = { mode -> onOpenPaper(paper.arxivId, mode) },
-                        onDownload = { viewModel.downloadPaper(paper.arxivId) },
-                        onDownloadPdf = {
-                            viewModel.downloadPaper(paper.arxivId, preferPdfOnly = true)
-                        },
-                        onDownloadHtml = {
-                            viewModel.downloadPaper(paper.arxivId, preferHtmlOnly = true)
-                        },
-                        onToggleSaved = { viewModel.toggleSaved(paper) },
-                        onLike = { viewModel.toggleReaction(paper, Reaction.LIKE) },
-                        onDislike = { viewModel.toggleReaction(paper, Reaction.DISLIKE) },
-                        onEditNote = {
-                            noteDraft = paper.personalNote
-                            notePaper = paper
-                        },
-                        onToggleSeen = {
-                            if (paper.readState == ReadState.READ) {
-                                viewModel.restoreToFeed(paper)
-                            } else {
-                                viewModel.markAsSeen(paper)
-                            }
-                        }
-                    )
-                }
-
-                if (selectedFilter == FeedFilter.ALL) {
-                    item(key = "load_more_footer", contentType = "footer") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            OutlinedButton(
-                                onClick = viewModel::loadMorePapers,
-                                enabled = !isLoadingMore && !isSyncing
-                            ) {
-                                if (isLoadingMore) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Loading more…")
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 12.dp,
+                        end = 12.dp,
+                        top = listTopPadding,
+                        bottom = listBottomPadding
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(
+                        items = filteredPapers,
+                        key = { it.arxivId },
+                        contentType = { "paper" }
+                    ) { paper ->
+                        val isSeen = paper.readState == ReadState.READ
+                        SwipeablePaperCard(
+                            paper = paper,
+                            styles = cardStyles,
+                            isDownloading = paper.arxivId in downloadingIds,
+                            allowSwipeToSeen = selectedFilter == FeedFilter.ALL && !isSeen,
+                            onRead = { mode -> onOpenPaper(paper.arxivId, mode) },
+                            onDownload = { viewModel.downloadPaper(paper.arxivId) },
+                            onDownloadPdf = {
+                                viewModel.downloadPaper(paper.arxivId, preferPdfOnly = true)
+                            },
+                            onDownloadHtml = {
+                                viewModel.downloadPaper(paper.arxivId, preferHtmlOnly = true)
+                            },
+                            onToggleSaved = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleSaved(paper)
+                            },
+                            onLike = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleReaction(paper, Reaction.LIKE)
+                            },
+                            onDislike = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.toggleReaction(paper, Reaction.DISLIKE)
+                            },
+                            onEditNote = {
+                                noteDraft = paper.personalNote
+                                notePaper = paper
+                            },
+                            onToggleSeen = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (isSeen) {
+                                    viewModel.restoreToFeed(paper)
                                 } else {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ExpandMore,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        if (selectedCategory == "All") {
-                                            "Load 30 more papers"
-                                        } else {
-                                            "Load 30 more in $selectedCategory"
-                                        }
-                                    )
+                                    viewModel.markAsSeen(paper)
+                                }
+                            }
+                        )
+                    }
+
+                    if (selectedFilter == FeedFilter.ALL) {
+                        item(key = "load_more_footer", contentType = "footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                OutlinedButton(
+                                    onClick = viewModel::loadMorePapers,
+                                    enabled = !isLoadingMore && !isSyncing
+                                ) {
+                                    if (isLoadingMore) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text("Loading more…")
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ExpandMore,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            if (selectedCategory == "All") {
+                                                "Load 30 more papers"
+                                            } else {
+                                                "Load 30 more in $selectedCategory"
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -893,6 +922,126 @@ private fun TextStyle.scaled(factor: Float): TextStyle = copy(
     lineHeight = lineHeight * factor
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SwipeablePaperCard(
+    paper: PaperEntity,
+    styles: CardTextStyles,
+    isDownloading: Boolean,
+    allowSwipeToSeen: Boolean,
+    onRead: (mode: String?) -> Unit,
+    onDownload: () -> Unit,
+    onDownloadPdf: () -> Unit,
+    onDownloadHtml: () -> Unit,
+    onToggleSaved: () -> Unit,
+    onLike: () -> Unit,
+    onDislike: () -> Unit,
+    onEditNote: () -> Unit,
+    onToggleSeen: () -> Unit
+) {
+    val dismissState = rememberSwipeToDismissBoxState(
+        confirmValueChange = { value ->
+            when (value) {
+                SwipeToDismissBoxValue.StartToEnd -> {
+                    onToggleSaved()
+                    false // snap card back cleanly after toggling Watch later
+                }
+                SwipeToDismissBoxValue.EndToStart -> {
+                    if (allowSwipeToSeen) {
+                        onToggleSeen()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                SwipeToDismissBoxValue.Settled -> false
+            }
+        },
+        positionalThreshold = { it * 0.35f }
+    )
+
+    SwipeToDismissBox(
+        state = dismissState,
+        enableDismissFromStartToEnd = true,
+        enableDismissFromEndToStart = allowSwipeToSeen,
+        backgroundContent = {
+            val direction = dismissState.dismissDirection
+            val bgColor = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.secondaryContainer
+                SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.primaryContainer
+                SwipeToDismissBoxValue.Settled -> Color.Transparent
+            }
+            val alignment = when (direction) {
+                SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                SwipeToDismissBoxValue.Settled -> Alignment.Center
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(bgColor)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = alignment
+            ) {
+                when (direction) {
+                    SwipeToDismissBoxValue.StartToEnd -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (paper.isSaved) Icons.Outlined.BookmarkBorder else Icons.Filled.Bookmark,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                            Text(
+                                text = if (paper.isSaved) "Unsave" else "Watch later",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
+                    SwipeToDismissBoxValue.EndToStart -> {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Seen",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Icon(
+                                imageVector = Icons.Outlined.Done,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    SwipeToDismissBoxValue.Settled -> Unit
+                }
+            }
+        },
+        content = {
+            PaperCard(
+                paper = paper,
+                styles = styles,
+                isDownloading = isDownloading,
+                onRead = onRead,
+                onDownload = onDownload,
+                onDownloadPdf = onDownloadPdf,
+                onDownloadHtml = onDownloadHtml,
+                onToggleSaved = onToggleSaved,
+                onLike = onLike,
+                onDislike = onDislike,
+                onEditNote = onEditNote,
+                onToggleSeen = onToggleSeen
+            )
+        }
+    )
+}
+
 @Composable
 private fun PaperCard(
     paper: PaperEntity,
@@ -909,6 +1058,24 @@ private fun PaperCard(
     onToggleSeen: () -> Unit
 ) {
     val isSeen = paper.readState == ReadState.READ
+    var expanded by remember(paper.arxivId) { mutableStateOf(false) }
+    var canExpand by remember(paper.arxivId) { mutableStateOf(false) }
+
+    val saveScale by animateFloatAsState(
+        targetValue = if (paper.isSaved) 1.15f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "saveScale"
+    )
+    val likeScale by animateFloatAsState(
+        targetValue = if (paper.reaction == Reaction.LIKE) 1.15f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "likeScale"
+    )
+    val dislikeScale by animateFloatAsState(
+        targetValue = if (paper.reaction == Reaction.DISLIKE) 1.15f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy),
+        label = "dislikeScale"
+    )
 
     Card(
         modifier = Modifier
@@ -1001,11 +1168,33 @@ private fun PaperCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
-            Text(
-                text = paper.abstract,
-                style = styles.body,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(animationSpec = tween(180))
+                    .clickable(enabled = canExpand || expanded) { expanded = !expanded }
+            ) {
+                Text(
+                    text = paper.abstract,
+                    style = styles.body,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (expanded) Int.MAX_VALUE else 5,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { result ->
+                        if (!expanded) {
+                            canExpand = result.hasVisualOverflow
+                        }
+                    }
+                )
+                if (canExpand || expanded) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (expanded) "Show less" else "Show more",
+                        style = styles.chip,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
 
             if (paper.personalNote.isNotBlank()) {
                 Spacer(modifier = Modifier.height(8.dp))
@@ -1059,7 +1248,12 @@ private fun PaperCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier
+                            .size(19.dp)
+                            .graphicsLayer {
+                                scaleX = saveScale
+                                scaleY = saveScale
+                            }
                     )
                 }
                 IconButton(
@@ -1078,7 +1272,12 @@ private fun PaperCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = likeScale
+                                scaleY = likeScale
+                            }
                     )
                 }
                 IconButton(
@@ -1097,7 +1296,12 @@ private fun PaperCard(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         },
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier
+                            .size(18.dp)
+                            .graphicsLayer {
+                                scaleX = dislikeScale
+                                scaleY = dislikeScale
+                            }
                     )
                 }
                 IconButton(
