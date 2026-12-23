@@ -83,4 +83,6 @@ dependencies {
 
     // Jetpack PDF (API 31+ at runtime; PdfRenderer fallback used on API 28-30)
     implementation(libs.androidx.pdf.viewer.fragment)
+
+    testImplementation("junit:junit:4.13.2")
 }

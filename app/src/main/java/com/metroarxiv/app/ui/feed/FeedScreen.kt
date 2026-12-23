@@ -1,13 +1,19 @@
 package com.metroarxiv.app.ui.feed
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +71,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -99,6 +106,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -107,6 +116,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
@@ -150,6 +160,8 @@ fun FeedScreen(
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
     val downloadingIds by viewModel.downloadingIds.collectAsStateWithLifecycle()
+    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
+    val lastSyncedAtMs by viewModel.lastSyncedAtMs.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
     val seenUndoEvent by viewModel.seenUndoEvent.collectAsStateWithLifecycle()
 
@@ -157,6 +169,8 @@ fun FeedScreen(
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val searchFocusRequester = remember { FocusRequester() }
 
     var notePaper by remember { mutableStateOf<PaperEntity?>(null) }
     var noteDraft by remember { mutableStateOf("") }
@@ -187,6 +201,12 @@ fun FeedScreen(
 
     LaunchedEffect(selectedFilter, selectedCategory) {
         barsHidden = false
+    }
+
+    LaunchedEffect(isSearchActive) {
+        if (isSearchActive) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
     }
 
     val typography = MaterialTheme.typography
@@ -322,7 +342,12 @@ fun FeedScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (selectedFilter == FeedFilter.ALL) {
+                    if (searchQuery.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        OutlinedButton(onClick = { viewModel.updateSearchQuery("") }) {
+                            Text("Clear search")
+                        }
+                    } else if (selectedFilter == FeedFilter.ALL) {
                         Spacer(modifier = Modifier.height(16.dp))
                         Button(
                             onClick = viewModel::syncNow,
@@ -368,6 +393,7 @@ fun FeedScreen(
                             paper = paper,
                             styles = cardStyles,
                             isDownloading = paper.arxivId in downloadingIds,
+                            downloadPercent = downloadProgress[paper.arxivId],
                             allowSwipeToSeen = selectedFilter == FeedFilter.ALL && !isSeen,
                             onRead = { mode -> onOpenPaper(paper.arxivId, mode) },
                             onDownload = { viewModel.downloadPaper(paper.arxivId) },
@@ -376,6 +402,24 @@ fun FeedScreen(
                             },
                             onDownloadHtml = {
                                 viewModel.downloadPaper(paper.arxivId, preferHtmlOnly = true)
+                            },
+                            onDeleteCache = { viewModel.deleteCachedFiles(paper) },
+                            onShare = {
+                                val text = buildString {
+                                    append(paper.title)
+                                    append("\nhttps://arxiv.org/abs/")
+                                    append(paper.arxivId)
+                                }
+                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, paper.title)
+                                    putExtra(Intent.EXTRA_TEXT, text)
+                                }
+                                context.startActivity(Intent.createChooser(intent, "Share paper"))
+                            },
+                            onCopyId = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("arXiv ID", paper.arxivId))
                             },
                             onToggleSaved = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -477,7 +521,9 @@ fun FeedScreen(
                             placeholder = { Text("Search title, author, note…") },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(searchFocusRequester)
                         )
                     } else {
                         Row(
@@ -571,9 +617,16 @@ fun FeedScreen(
                                 AppearanceMenuContent(
                                     scale = cardTextScale,
                                     currentTheme = currentTheme,
+                                    lastSyncedAtMs = lastSyncedAtMs,
                                     onSelectTheme = onSelectTheme,
-                                    onDecrease = viewModel::decreaseTextSize,
-                                    onIncrease = viewModel::increaseTextSize,
+                                    onDecrease = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.decreaseTextSize()
+                                    },
+                                    onIncrease = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.increaseTextSize()
+                                    },
                                     onReset = viewModel::resetTextSize
                                 )
                             }
@@ -816,11 +869,23 @@ fun FeedScreen(
     }
 }
 
+private fun formatRelativeSyncTime(timestampMs: Long): String {
+    if (timestampMs <= 0L) return "Not synced yet"
+    val diffSec = ((System.currentTimeMillis() - timestampMs) / 1000L).coerceAtLeast(0L)
+    return when {
+        diffSec < 60L -> "Synced just now"
+        diffSec < 3600L -> "Synced ${diffSec / 60L}m ago"
+        diffSec < 86_400L -> "Synced ${diffSec / 3600L}h ago"
+        else -> "Synced ${diffSec / 86_400L}d ago"
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AppearanceMenuContent(
     scale: Float,
     currentTheme: AppTheme,
+    lastSyncedAtMs: Long,
     onSelectTheme: (AppTheme) -> Unit,
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
@@ -958,6 +1023,14 @@ private fun AppearanceMenuContent(
                 }
             }
         }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+        Text(
+            text = formatRelativeSyncTime(lastSyncedAtMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 
@@ -972,11 +1045,15 @@ private fun SwipeablePaperCard(
     paper: PaperEntity,
     styles: CardTextStyles,
     isDownloading: Boolean,
+    downloadPercent: Int?,
     allowSwipeToSeen: Boolean,
     onRead: (mode: String?) -> Unit,
     onDownload: () -> Unit,
     onDownloadPdf: () -> Unit,
     onDownloadHtml: () -> Unit,
+    onDeleteCache: () -> Unit,
+    onShare: () -> Unit,
+    onCopyId: () -> Unit,
     onToggleSaved: () -> Unit,
     onLike: () -> Unit,
     onDislike: () -> Unit,
@@ -1072,10 +1149,14 @@ private fun SwipeablePaperCard(
                 paper = paper,
                 styles = styles,
                 isDownloading = isDownloading,
+                downloadPercent = downloadPercent,
                 onRead = onRead,
                 onDownload = onDownload,
                 onDownloadPdf = onDownloadPdf,
                 onDownloadHtml = onDownloadHtml,
+                onDeleteCache = onDeleteCache,
+                onShare = onShare,
+                onCopyId = onCopyId,
                 onToggleSaved = onToggleSaved,
                 onLike = onLike,
                 onDislike = onDislike,
@@ -1086,15 +1167,20 @@ private fun SwipeablePaperCard(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PaperCard(
     paper: PaperEntity,
     styles: CardTextStyles,
     isDownloading: Boolean,
+    downloadPercent: Int?,
     onRead: (mode: String?) -> Unit,
     onDownload: () -> Unit,
     onDownloadPdf: () -> Unit,
     onDownloadHtml: () -> Unit,
+    onDeleteCache: () -> Unit,
+    onShare: () -> Unit,
+    onCopyId: () -> Unit,
     onToggleSaved: () -> Unit,
     onLike: () -> Unit,
     onDislike: () -> Unit,
@@ -1104,6 +1190,7 @@ private fun PaperCard(
     val isSeen = paper.readState == ReadState.READ
     var expanded by remember(paper.arxivId) { mutableStateOf(false) }
     var canExpand by remember(paper.arxivId) { mutableStateOf(false) }
+    var showContextMenu by remember { mutableStateOf(false) }
 
     val saveScale by animateFloatAsState(
         targetValue = if (paper.isSaved) 1.15f else 1f,
@@ -1121,26 +1208,51 @@ private fun PaperCard(
         label = "dislikeScale"
     )
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable { onRead(null) },
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
-    ) {
+    Box {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(
+                    onClick = { onRead(null) },
+                    onLongClick = { showContextMenu = true }
+                ),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        ) {
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                StatusChip(
-                    downloaded = paper.isDownloaded,
-                    hasHtml = paper.hasHtml,
-                    hasPdf = paper.hasPdf,
-                    textStyle = styles.chip
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    StatusChip(
+                        downloaded = paper.isDownloaded,
+                        hasHtml = paper.hasHtml,
+                        hasPdf = paper.hasPdf,
+                        textStyle = styles.chip
+                    )
+                    if (paper.readState == ReadState.READING) {
+                        Box(
+                            modifier = Modifier
+                                .background(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(999.dp)
+                                )
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Reading",
+                                style = styles.chip,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1373,7 +1485,11 @@ private fun PaperCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Saving…",
+                        text = if (downloadPercent != null && downloadPercent > 0) {
+                            "Saving $downloadPercent%"
+                        } else {
+                            "Saving…"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1462,6 +1578,69 @@ private fun PaperCard(
                         Text("Read", style = MaterialTheme.typography.labelMedium)
                     }
                 }
+            }
+        }
+        }
+
+        DropdownMenu(
+            expanded = showContextMenu,
+            onDismissRequest = { showContextMenu = false }
+        ) {
+            if (paper.hasHtml) {
+                DropdownMenuItem(
+                    text = { Text("Open HTML") },
+                    onClick = {
+                        showContextMenu = false
+                        onRead("html")
+                    }
+                )
+            }
+            if (paper.hasPdf) {
+                DropdownMenuItem(
+                    text = { Text("Open PDF") },
+                    onClick = {
+                        showContextMenu = false
+                        onRead("pdf")
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Share paper link") },
+                onClick = {
+                    showContextMenu = false
+                    onShare()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Copy arXiv ID") },
+                onClick = {
+                    showContextMenu = false
+                    onCopyId()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(if (paper.personalNote.isBlank()) "Add note" else "Edit note") },
+                onClick = {
+                    showContextMenu = false
+                    onEditNote()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(if (isSeen) "Restore to Feed" else "Mark as seen") },
+                onClick = {
+                    showContextMenu = false
+                    onToggleSeen()
+                }
+            )
+            if (paper.isDownloaded) {
+                HorizontalDivider()
+                DropdownMenuItem(
+                    text = { Text("Clear cached files (keep abstract)") },
+                    onClick = {
+                        showContextMenu = false
+                        onDeleteCache()
+                    }
+                )
             }
         }
     }

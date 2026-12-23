@@ -4,6 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.Build
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.InvertColors
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TextDecrease
@@ -115,8 +119,10 @@ fun ReaderScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val paper by paperDao.observePaper(arxivId).collectAsStateWithLifecycle(initialValue = null)
+    val prefs = remember(app) { app.getSharedPreferences("metro_arxiv_prefs", Context.MODE_PRIVATE) }
 
-    var fontZoom by remember { mutableIntStateOf(100) }
+    var fontZoom by remember { mutableIntStateOf(prefs.getInt("reader_font_zoom", 100).coerceIn(70, 180)) }
+    var invertPdf by remember { mutableStateOf(prefs.getBoolean("reader_invert_pdf", false)) }
     var isDownloading by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
     var noteDraft by remember { mutableStateOf("") }
@@ -298,9 +304,13 @@ fun ReaderScreen(
                             )
                         }
                     }
-                    if (activeMode == ReaderMode.HTML) {
+                    if (activeMode == ReaderMode.HTML || activeMode == null) {
                         IconButton(
-                            onClick = { fontZoom = (fontZoom - 10).coerceAtLeast(70) }
+                            onClick = {
+                                val next = (fontZoom - 10).coerceAtLeast(70)
+                                fontZoom = next
+                                prefs.edit().putInt("reader_font_zoom", next).apply()
+                            }
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.TextDecrease,
@@ -308,11 +318,34 @@ fun ReaderScreen(
                             )
                         }
                         IconButton(
-                            onClick = { fontZoom = (fontZoom + 10).coerceAtMost(180) }
+                            onClick = {
+                                val next = (fontZoom + 10).coerceAtMost(180)
+                                fontZoom = next
+                                prefs.edit().putInt("reader_font_zoom", next).apply()
+                            }
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.TextIncrease,
                                 contentDescription = "Increase font size"
+                            )
+                        }
+                    }
+                    if (activeMode == ReaderMode.PDF) {
+                        IconButton(
+                            onClick = {
+                                val next = !invertPdf
+                                invertPdf = next
+                                prefs.edit().putBoolean("reader_invert_pdf", next).apply()
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.InvertColors,
+                                contentDescription = if (invertPdf) "Normal PDF colors" else "Invert PDF colors",
+                                tint = if (invertPdf) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
                     }
@@ -364,6 +397,7 @@ fun ReaderScreen(
                             context = context,
                             pdfFile = pdfFile,
                             fragmentTag = "pdf_${currentPaper.arxivId.replace("/", "_")}",
+                            invertColors = invertPdf,
                             onPageOpened = { page ->
                                 if (page >= 0) persistPdfProgress(page)
                             }
@@ -380,6 +414,7 @@ fun ReaderScreen(
                 else -> {
                     AbstractFallbackView(
                         paper = currentPaper,
+                        fontZoom = fontZoom,
                         isDownloading = isDownloading,
                         onDownload = { download(preferPdfOnly = false) },
                         onDownloadPdf = { download(preferPdfOnly = true) }
@@ -560,6 +595,7 @@ private fun JetpackPdfViewer(
     context: Context,
     pdfFile: File,
     fragmentTag: String,
+    invertColors: Boolean,
     onPageOpened: (Int) -> Unit
 ) {
     val activity = context as? FragmentActivity
@@ -575,6 +611,21 @@ private fun JetpackPdfViewer(
             "${context.packageName}.fileprovider",
             pdfFile
         )
+    }
+
+    val invertPaint = remember {
+        Paint().apply {
+            colorFilter = ColorMatrixColorFilter(
+                ColorMatrix(
+                    floatArrayOf(
+                        -1f, 0f, 0f, 0f, 255f,
+                        0f, -1f, 0f, 0f, 255f,
+                        0f, 0f, -1f, 0f, 255f,
+                        0f, 0f, 0f, 1f, 0f
+                    )
+                )
+            )
+        }
     }
 
     LaunchedEffect(contentUri) {
@@ -601,6 +652,10 @@ private fun JetpackPdfViewer(
             }
         },
         update = { container ->
+            container.setLayerType(
+                if (invertColors) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
+                if (invertColors) invertPaint else null
+            )
             val fm = activity.supportFragmentManager
             val existing = fm.findFragmentByTag(fragmentTag) as? PdfViewerFragment
             if (existing == null) {
@@ -727,10 +782,12 @@ private fun LegacyPdfRendererViewer(
 @Composable
 private fun AbstractFallbackView(
     paper: PaperEntity,
+    fontZoom: Int,
     isDownloading: Boolean,
     onDownload: () -> Unit,
     onDownloadPdf: () -> Unit
 ) {
+    val scale = fontZoom / 100f
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -739,13 +796,19 @@ private fun AbstractFallbackView(
     ) {
         Text(
             text = paper.title,
-            style = MaterialTheme.typography.headlineSmall,
+            style = MaterialTheme.typography.headlineSmall.copy(
+                fontSize = MaterialTheme.typography.headlineSmall.fontSize * scale,
+                lineHeight = MaterialTheme.typography.headlineSmall.lineHeight * scale
+            ),
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = paper.authors,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = MaterialTheme.typography.bodyMedium.fontSize * scale,
+                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * scale
+            ),
             color = MaterialTheme.colorScheme.primary
         )
         Spacer(modifier = Modifier.height(4.dp))
@@ -757,7 +820,10 @@ private fun AbstractFallbackView(
         Spacer(modifier = Modifier.height(16.dp))
         Text(
             text = paper.abstract,
-            style = MaterialTheme.typography.bodyMedium,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontSize = MaterialTheme.typography.bodyMedium.fontSize * scale,
+                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * scale
+            ),
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(modifier = Modifier.height(24.dp))

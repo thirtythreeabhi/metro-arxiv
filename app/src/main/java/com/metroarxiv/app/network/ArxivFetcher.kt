@@ -72,7 +72,8 @@ class ArxivFetcher(
     suspend fun downloadPaper(
         arxivId: String,
         preferPdfOnly: Boolean = false,
-        preferHtmlOnly: Boolean = false
+        preferHtmlOnly: Boolean = false,
+        onProgress: ((Int) -> Unit)? = null
     ): DownloadResult =
         withContext(Dispatchers.IO) {
             val baseId = normalizeBaseArxivId(arxivId)
@@ -83,7 +84,7 @@ class ArxivFetcher(
             if (!preferPdfOnly) {
                 val htmlUrl = "https://arxiv.org/html/$baseId"
                 val htmlFile = File(papersDir, "$safeFileBase.html")
-                if (downloadHtmlIfAvailable(htmlUrl, htmlFile)) {
+                if (downloadHtmlIfAvailable(htmlUrl, htmlFile, onProgress)) {
                     savedHtmlPath = htmlFile.absolutePath
                     paperDao.updateHtmlPath(baseId, savedHtmlPath)
                 } else if (preferHtmlOnly) {
@@ -94,7 +95,7 @@ class ArxivFetcher(
             if (!preferHtmlOnly && (savedHtmlPath == null || preferPdfOnly)) {
                 val pdfUrl = "https://arxiv.org/pdf/$baseId.pdf"
                 val pdfFile = File(papersDir, "$safeFileBase.pdf")
-                downloadFile(pdfUrl, pdfFile)
+                downloadFile(pdfUrl, pdfFile, onProgress)
                 savedPdfPath = pdfFile.absolutePath
                 paperDao.updatePdfPath(baseId, savedPdfPath)
             }
@@ -106,6 +107,19 @@ class ArxivFetcher(
                 localPdfPath = updated?.localPdfPath ?: savedPdfPath
             )
         }
+
+    suspend fun deleteCachedFiles(arxivId: String) = withContext(Dispatchers.IO) {
+        val baseId = normalizeBaseArxivId(arxivId)
+        val paper = paperDao.getPaper(baseId) ?: return@withContext
+        paper.localHtmlPath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        paper.localPdfPath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        paperDao.updateHtmlPath(baseId, null)
+        paperDao.updatePdfPath(baseId, null)
+    }
 
     private suspend fun enforceRateLimit() {
         val now = System.currentTimeMillis()
@@ -127,7 +141,11 @@ class ArxivFetcher(
         }
     }
 
-    private suspend fun downloadHtmlIfAvailable(url: String, target: File): Boolean =
+    private suspend fun downloadHtmlIfAvailable(
+        url: String,
+        target: File,
+        onProgress: ((Int) -> Unit)? = null
+    ): Boolean =
         rateLimitMutex.withLock {
             enforceRateLimit()
             val request = Request.Builder().url(url).get().build()
@@ -136,10 +154,9 @@ class ArxivFetcher(
                     return@withLock false
                 }
                 val body = response.body ?: return@withLock false
+                val totalBytes = body.contentLength()
                 val temp = File(target.parentFile, "${target.name}.tmp")
-                temp.outputStream().use { out ->
-                    body.byteStream().copyTo(out)
-                }
+                copyStreamWithProgress(body.byteStream(), temp, totalBytes, onProgress)
                 if (temp.length() == 0L) {
                     temp.delete()
                     return@withLock false
@@ -152,7 +169,11 @@ class ArxivFetcher(
             }
         }
 
-    private suspend fun downloadFile(url: String, target: File) = rateLimitMutex.withLock {
+    private suspend fun downloadFile(
+        url: String,
+        target: File,
+        onProgress: ((Int) -> Unit)? = null
+    ) = rateLimitMutex.withLock {
         enforceRateLimit()
         val request = Request.Builder().url(url).get().build()
         client.newCall(request).execute().use { response ->
@@ -160,10 +181,9 @@ class ArxivFetcher(
                 throw IOException("Failed to download PDF: HTTP ${response.code} for $url")
             }
             val body = response.body ?: throw IOException("Empty PDF response from $url")
+            val totalBytes = body.contentLength()
             val temp = File(target.parentFile, "${target.name}.tmp")
-            temp.outputStream().use { out ->
-                body.byteStream().copyTo(out)
-            }
+            copyStreamWithProgress(body.byteStream(), temp, totalBytes, onProgress)
             if (temp.length() == 0L) {
                 temp.delete()
                 throw IOException("Downloaded PDF was empty: $url")
@@ -171,6 +191,34 @@ class ArxivFetcher(
             if (!temp.renameTo(target)) {
                 temp.copyTo(target, overwrite = true)
                 temp.delete()
+            }
+        }
+    }
+
+    private fun copyStreamWithProgress(
+        input: java.io.InputStream,
+        target: File,
+        totalBytes: Long,
+        onProgress: ((Int) -> Unit)?
+    ) {
+        var bytesReadTotal = 0L
+        var lastPercent = -1
+        val buffer = ByteArray(16 * 1024)
+        input.use { stream ->
+            target.outputStream().use { out ->
+                while (true) {
+                    val read = stream.read(buffer)
+                    if (read <= 0) break
+                    out.write(buffer, 0, read)
+                    bytesReadTotal += read
+                    if (totalBytes > 0 && onProgress != null) {
+                        val pct = ((bytesReadTotal * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        if (pct != lastPercent) {
+                            lastPercent = pct
+                            onProgress(pct)
+                        }
+                    }
+                }
             }
         }
     }

@@ -9,6 +9,7 @@ import com.metroarxiv.app.data.PaperEntity
 import com.metroarxiv.app.data.Reaction
 import com.metroarxiv.app.data.ReadState
 import com.metroarxiv.app.network.ArxivFetcher
+import com.metroarxiv.app.worker.ArxivSyncWorker
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -60,6 +61,12 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _downloadingIds = MutableStateFlow<Set<String>>(emptySet())
     val downloadingIds: StateFlow<Set<String>> = _downloadingIds.asStateFlow()
+
+    private val _downloadProgress = MutableStateFlow<Map<String, Int>>(emptyMap())
+    val downloadProgress: StateFlow<Map<String, Int>> = _downloadProgress.asStateFlow()
+
+    private val _lastSyncedAtMs = MutableStateFlow(prefs.getLong(ArxivSyncWorker.KEY_LAST_SYNCED_MS, 0L))
+    val lastSyncedAtMs: StateFlow<Long> = _lastSyncedAtMs.asStateFlow()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
@@ -159,6 +166,9 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val category = _selectedCategory.value.takeIf { it != "All" }
                 val result = fetcher.syncRecentPapers(category = category, start = 0)
+                val now = System.currentTimeMillis()
+                prefs.edit().putLong(ArxivSyncWorker.KEY_LAST_SYNCED_MS, now).apply()
+                _lastSyncedAtMs.value = now
                 val targetLabel = category ?: "cs.AI / cs.LG"
                 _statusMessage.value = if (result.newlyAddedCount > 0) {
                     "Synced ${result.newlyAddedCount} new papers from $targetLabel (${result.fetchedCount} checked)"
@@ -261,6 +271,13 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteCachedFiles(paper: PaperEntity) {
+        viewModelScope.launch {
+            fetcher.deleteCachedFiles(paper.arxivId)
+            _statusMessage.value = "Cleared cached files for ${paper.arxivId} (abstract kept)"
+        }
+    }
+
     fun downloadPaper(
         arxivId: String,
         preferPdfOnly: Boolean = false,
@@ -269,11 +286,15 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
         if (arxivId in _downloadingIds.value) return
         viewModelScope.launch {
             _downloadingIds.update { it + arxivId }
+            _downloadProgress.update { it + (arxivId to 0) }
             try {
                 val result = fetcher.downloadPaper(
                     arxivId = arxivId,
                     preferPdfOnly = preferPdfOnly,
-                    preferHtmlOnly = preferHtmlOnly
+                    preferHtmlOnly = preferHtmlOnly,
+                    onProgress = { pct ->
+                        _downloadProgress.update { it + (arxivId to pct) }
+                    }
                 )
                 val formatLabel = when {
                     preferPdfOnly && result.localPdfPath != null -> "PDF"
@@ -287,6 +308,7 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
                 _statusMessage.value = "Download failed for $arxivId: ${e.message ?: "Error"}"
             } finally {
                 _downloadingIds.update { it - arxivId }
+                _downloadProgress.update { it - arxivId }
             }
         }
     }
