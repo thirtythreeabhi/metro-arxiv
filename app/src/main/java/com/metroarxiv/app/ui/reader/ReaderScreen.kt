@@ -1,0 +1,679 @@
+package com.metroarxiv.app.ui.reader
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.view.View
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.annotation.RequiresApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.EditNote
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.TextDecrease
+import androidx.compose.material.icons.outlined.TextIncrease
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentContainerView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.pdf.viewer.fragment.PdfViewerFragment
+import com.metroarxiv.app.MetroArxivApp
+import com.metroarxiv.app.data.PaperEntity
+import com.metroarxiv.app.data.ReadState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private enum class ReaderMode { HTML, PDF }
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ReaderScreen(
+    arxivId: String,
+    initialModeParam: String? = null,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val app = remember(context) { context.applicationContext as MetroArxivApp }
+    val paperDao = remember(app) { app.database.paperDao() }
+    val fetcher = remember(app) { app.arxivFetcher }
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    val paper by paperDao.observePaper(arxivId).collectAsStateWithLifecycle(initialValue = null)
+
+    var fontZoom by remember { mutableIntStateOf(100) }
+    var isDownloading by remember { mutableStateOf(false) }
+    var showNoteDialog by remember { mutableStateOf(false) }
+    var noteDraft by remember { mutableStateOf("") }
+    var selectedMode by remember(initialModeParam) {
+        mutableStateOf(
+            when (initialModeParam?.lowercase()) {
+                "pdf" -> ReaderMode.PDF
+                "html" -> ReaderMode.HTML
+                else -> null
+            }
+        )
+    }
+
+    val hasHtml = paper?.localHtmlPath?.let { File(it).exists() } == true
+    val hasPdf = paper?.localPdfPath?.let { File(it).exists() } == true
+
+    val activeMode = when {
+        selectedMode == ReaderMode.PDF && hasPdf -> ReaderMode.PDF
+        selectedMode == ReaderMode.HTML && hasHtml -> ReaderMode.HTML
+        hasHtml -> ReaderMode.HTML
+        hasPdf -> ReaderMode.PDF
+        else -> null
+    }
+
+    fun persistHtmlProgress(position: Int) {
+        scope.launch {
+            paperDao.updateReadingProgress(
+                arxivId = arxivId,
+                position = position,
+                readState = if (position > 0) ReadState.READING else ReadState.UNREAD
+            )
+        }
+    }
+
+    fun persistPdfProgress(page: Int) {
+        scope.launch {
+            paperDao.updatePdfProgress(
+                arxivId = arxivId,
+                page = page,
+                readState = if (page > 0) ReadState.READING else ReadState.UNREAD
+            )
+        }
+    }
+
+    fun download(preferPdfOnly: Boolean) {
+        if (isDownloading) return
+        scope.launch {
+            isDownloading = true
+            try {
+                val result = fetcher.downloadPaper(arxivId, preferPdfOnly = preferPdfOnly)
+                if (preferPdfOnly && result.localPdfPath != null) {
+                    selectedMode = ReaderMode.PDF
+                }
+                snackbarHostState.showSnackbar("Downloaded for offline reading")
+            } catch (e: Exception) {
+                snackbarHostState.showSnackbar("Download failed: ${e.message ?: "Error"}")
+            } finally {
+                isDownloading = false
+            }
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Text(
+                        text = paper?.title ?: arxivId,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
+                            contentDescription = "Back"
+                        )
+                    }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ),
+                actions = {
+                    paper?.let { currentPaper ->
+                        IconButton(
+                            onClick = {
+                                noteDraft = currentPaper.personalNote
+                                showNoteDialog = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.EditNote,
+                                contentDescription = "Personal note",
+                                tint = if (currentPaper.personalNote.isNotBlank()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    paperDao.updateSaved(currentPaper.arxivId, !currentPaper.isSaved)
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = if (currentPaper.isSaved) {
+                                    Icons.Filled.Bookmark
+                                } else {
+                                    Icons.Outlined.BookmarkBorder
+                                },
+                                contentDescription = if (currentPaper.isSaved) {
+                                    "Remove from Watch later"
+                                } else {
+                                    "Save for Watch later"
+                                },
+                                tint = if (currentPaper.isSaved) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
+                    }
+                    if (activeMode == ReaderMode.HTML) {
+                        IconButton(
+                            onClick = { fontZoom = (fontZoom - 10).coerceAtLeast(70) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.TextDecrease,
+                                contentDescription = "Decrease font size"
+                            )
+                        }
+                        IconButton(
+                            onClick = { fontZoom = (fontZoom + 10).coerceAtMost(180) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.TextIncrease,
+                                contentDescription = "Increase font size"
+                            )
+                        }
+                    }
+                    if (hasHtml && hasPdf) {
+                        TextButton(
+                            onClick = {
+                                selectedMode = if (activeMode == ReaderMode.HTML) {
+                                    ReaderMode.PDF
+                                } else {
+                                    ReaderMode.HTML
+                                }
+                            }
+                        ) {
+                            Text(if (activeMode == ReaderMode.HTML) "PDF" else "HTML")
+                        }
+                    }
+                }
+            )
+        }
+    ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            val currentPaper = paper
+            when {
+                currentPaper == null -> {
+                    CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                }
+
+                activeMode == ReaderMode.HTML && currentPaper.localHtmlPath != null -> {
+                    OfflineHtmlReader(
+                        file = File(currentPaper.localHtmlPath),
+                        initialScrollY = currentPaper.scrollPosition,
+                        textZoom = fontZoom,
+                        onScrollChanged = { y -> persistHtmlProgress(y) }
+                    )
+                }
+
+                activeMode == ReaderMode.PDF && currentPaper.localPdfPath != null -> {
+                    val pdfFile = File(currentPaper.localPdfPath)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        JetpackPdfViewer(
+                            context = context,
+                            pdfFile = pdfFile,
+                            fragmentTag = "pdf_${currentPaper.arxivId.replace("/", "_")}",
+                            onPageOpened = { page ->
+                                if (page >= 0) persistPdfProgress(page)
+                            }
+                        )
+                    } else {
+                        LegacyPdfRendererViewer(
+                            pdfFile = pdfFile,
+                            initialPage = currentPaper.pdfScrollPage,
+                            onPageChanged = { page -> persistPdfProgress(page) }
+                        )
+                    }
+                }
+
+                else -> {
+                    AbstractFallbackView(
+                        paper = currentPaper,
+                        isDownloading = isDownloading,
+                        onDownload = { download(preferPdfOnly = false) },
+                        onDownloadPdf = { download(preferPdfOnly = true) }
+                    )
+                }
+            }
+        }
+    }
+
+    if (showNoteDialog) {
+        AlertDialog(
+            onDismissRequest = { showNoteDialog = false },
+            title = { Text("Personal note") },
+            text = {
+                OutlinedTextField(
+                    value = noteDraft,
+                    onValueChange = { noteDraft = it },
+                    placeholder = { Text("Add your thoughts, key takeaways, or follow-ups…") },
+                    minLines = 4,
+                    maxLines = 8,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val trimmed = noteDraft.trim()
+                        scope.launch {
+                            paperDao.updateNote(arxivId, trimmed)
+                            snackbarHostState.showSnackbar(
+                                if (trimmed.isEmpty()) "Note cleared" else "Note saved"
+                            )
+                        }
+                        showNoteDialog = false
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNoteDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun OfflineHtmlReader(
+    file: File,
+    initialScrollY: Int,
+    textZoom: Int,
+    onScrollChanged: (Int) -> Unit
+) {
+    var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webViewRef?.let { webView ->
+                onScrollChanged(webView.scrollY)
+                webView.destroy()
+            }
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            WebView(ctx).apply {
+                settings.apply {
+                    allowFileAccess = true
+                    allowContentAccess = false
+                    blockNetworkLoads = true
+                    javaScriptEnabled = false
+                    builtInZoomControls = true
+                    displayZoomControls = false
+                    cacheMode = WebSettings.LOAD_NO_CACHE
+                    this.textZoom = textZoom
+                }
+                webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(
+                        view: WebView?,
+                        request: WebResourceRequest?
+                    ): Boolean {
+                        return true
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        if (initialScrollY > 0) {
+                            view?.postDelayed({ view.scrollTo(0, initialScrollY) }, 120L)
+                        }
+                    }
+                }
+                setOnScrollChangeListener { _, _, scrollY, _, oldScrollY ->
+                    if (kotlin.math.abs(scrollY - oldScrollY) > 120) {
+                        onScrollChanged(scrollY)
+                    }
+                }
+                loadUrl(Uri.fromFile(file).toString())
+                webViewRef = this
+            }
+        },
+        update = { webView ->
+            webView.settings.textZoom = textZoom
+        }
+    )
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+@Composable
+private fun JetpackPdfViewer(
+    context: Context,
+    pdfFile: File,
+    fragmentTag: String,
+    onPageOpened: (Int) -> Unit
+) {
+    val activity = context as? FragmentActivity
+    if (activity == null) {
+        LegacyPdfRendererViewer(pdfFile = pdfFile, initialPage = 0, onPageChanged = onPageOpened)
+        return
+    }
+
+    val containerId = remember(fragmentTag) { View.generateViewId() }
+    val contentUri = remember(pdfFile) {
+        FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            pdfFile
+        )
+    }
+
+    LaunchedEffect(contentUri) {
+        onPageOpened(1)
+    }
+
+    DisposableEffect(activity, fragmentTag) {
+        onDispose {
+            val fm = activity.supportFragmentManager
+            val existing = fm.findFragmentByTag(fragmentTag)
+            if (existing != null && !activity.isChangingConfigurations && !fm.isStateSaved) {
+                fm.beginTransaction()
+                    .remove(existing)
+                    .commitAllowingStateLoss()
+            }
+        }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            FragmentContainerView(ctx).apply {
+                id = containerId
+            }
+        },
+        update = { container ->
+            val fm = activity.supportFragmentManager
+            val existing = fm.findFragmentByTag(fragmentTag) as? PdfViewerFragment
+            if (existing == null) {
+                val fragment = PdfViewerFragment().apply {
+                    documentUri = contentUri
+                }
+                fm.beginTransaction()
+                    .replace(container.id, fragment, fragmentTag)
+                    .commitAllowingStateLoss()
+            } else if (existing.documentUri != contentUri) {
+                existing.documentUri = contentUri
+            }
+        }
+    )
+}
+
+@OptIn(FlowPreview::class)
+@Composable
+private fun LegacyPdfRendererViewer(
+    pdfFile: File,
+    initialPage: Int,
+    onPageChanged: (Int) -> Unit
+) {
+    val listState = rememberLazyListState(initialFirstVisibleItemIndex = initialPage.coerceAtLeast(0))
+
+    val rendererHolder = remember(pdfFile) {
+        try {
+            val descriptor = ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY)
+            val renderer = PdfRenderer(descriptor)
+            descriptor to renderer
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    DisposableEffect(rendererHolder) {
+        onDispose {
+            rendererHolder?.second?.close()
+            rendererHolder?.first?.close()
+        }
+    }
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .distinctUntilChanged()
+            .debounce(400)
+            .collect { page -> onPageChanged(page) }
+    }
+
+    if (rendererHolder == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = "Unable to open cached PDF file.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        return
+    }
+
+    val renderer = rendererHolder.second
+    LazyColumn(
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFFE5E7EB)),
+        contentPadding = PaddingValues(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        items(renderer.pageCount) { index ->
+            val bitmap by produceState<Bitmap?>(initialValue = null, index, renderer) {
+                value = withContext(Dispatchers.IO) {
+                    synchronized(renderer) {
+                        renderer.openPage(index).use { page ->
+                            val scale = 2
+                            val bmp = Bitmap.createBitmap(
+                                page.width * scale,
+                                page.height * scale,
+                                Bitmap.Config.ARGB_8888
+                            )
+                            bmp.eraseColor(android.graphics.Color.WHITE)
+                            page.render(
+                                bmp,
+                                null,
+                                null,
+                                PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY
+                            )
+                            bmp
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = Color.White,
+                shadowElevation = 2.dp
+            ) {
+                val rendered = bitmap
+                if (rendered != null) {
+                    Image(
+                        bitmap = rendered.asImageBitmap(),
+                        contentDescription = "Page ${index + 1}",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(rendered.width.toFloat() / rendered.height.toFloat()),
+                        contentScale = ContentScale.FillWidth
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(420.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AbstractFallbackView(
+    paper: PaperEntity,
+    isDownloading: Boolean,
+    onDownload: () -> Unit,
+    onDownloadPdf: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp)
+    ) {
+        Text(
+            text = paper.title,
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+            text = paper.authors,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "${paper.publishedDate} · ${paper.categories}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        Text(
+            text = paper.abstract,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(modifier = Modifier.height(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(
+                onClick = onDownload,
+                enabled = !isDownloading
+            ) {
+                if (isDownloading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Downloading…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Download Paper")
+                }
+            }
+            OutlinedButton(
+                onClick = onDownloadPdf,
+                enabled = !isDownloading
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.PictureAsPdf,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("PDF Only")
+            }
+        }
+    }
+}
