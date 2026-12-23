@@ -74,6 +74,9 @@ interface PaperDao {
     @Query("UPDATE papers SET pdfScrollPage = :page, readState = :readState WHERE arxivId = :arxivId")
     suspend fun updatePdfProgress(arxivId: String, page: Int, readState: String)
 
+    @Query("UPDATE papers SET readState = :readState WHERE arxivId = :arxivId")
+    suspend fun updateReadState(arxivId: String, readState: String)
+
     @Query("UPDATE papers SET isSaved = :isSaved WHERE arxivId = :arxivId")
     suspend fun updateSaved(arxivId: String, isSaved: Boolean)
 

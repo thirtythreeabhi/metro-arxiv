@@ -7,6 +7,7 @@ import androidx.lifecycle.viewModelScope
 import com.metroarxiv.app.MetroArxivApp
 import com.metroarxiv.app.data.PaperEntity
 import com.metroarxiv.app.data.Reaction
+import com.metroarxiv.app.data.ReadState
 import com.metroarxiv.app.network.ArxivFetcher
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -21,8 +22,14 @@ enum class FeedFilter(val label: String) {
     ALL("All"),
     SAVED("Watch later"),
     LIKED("Liked"),
-    DISLIKED("Disliked")
+    DISLIKED("Disliked"),
+    HISTORY("History")
 }
+
+data class SeenUndoEvent(
+    val arxivId: String,
+    val previousReadState: String
+)
 
 class FeedViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as MetroArxivApp
@@ -53,6 +60,9 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
+    private val _seenUndoEvent = MutableStateFlow<SeenUndoEvent?>(null)
+    val seenUndoEvent: StateFlow<SeenUndoEvent?> = _seenUndoEvent.asStateFlow()
 
     fun selectCategory(category: String) {
         _selectedCategory.value = category
@@ -104,6 +114,35 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearMessage() {
         _statusMessage.value = null
+    }
+
+    fun clearSeenUndoEvent() {
+        _seenUndoEvent.value = null
+    }
+
+    fun markAsSeen(paper: PaperEntity) {
+        viewModelScope.launch {
+            val previous = paper.readState
+            paperDao.updateReadState(paper.arxivId, ReadState.READ)
+            _seenUndoEvent.value = SeenUndoEvent(
+                arxivId = paper.arxivId,
+                previousReadState = previous
+            )
+        }
+    }
+
+    fun undoMarkAsSeen(event: SeenUndoEvent) {
+        viewModelScope.launch {
+            paperDao.updateReadState(event.arxivId, event.previousReadState)
+            _seenUndoEvent.value = null
+        }
+    }
+
+    fun restoreToFeed(paper: PaperEntity) {
+        viewModelScope.launch {
+            paperDao.updateReadState(paper.arxivId, ReadState.UNREAD)
+            _statusMessage.value = "Restored ${paper.arxivId} to Feed"
+        }
     }
 
     fun syncNow() {

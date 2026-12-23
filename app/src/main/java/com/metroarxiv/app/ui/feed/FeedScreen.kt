@@ -30,11 +30,14 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -59,8 +62,10 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -85,9 +90,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.metroarxiv.app.data.PaperEntity
 import com.metroarxiv.app.data.Reaction
+import com.metroarxiv.app.data.ReadState
 import kotlin.math.roundToInt
 
 private val SUGGESTED_CATEGORIES = listOf("cs.CL", "cs.CV", "cs.RO", "cs.CR", "cs.NE", "stat.ML", "math.OC")
+private val BOTTOM_BAR_FILTERS = listOf(FeedFilter.ALL, FeedFilter.SAVED, FeedFilter.LIKED, FeedFilter.DISLIKED)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -103,6 +110,7 @@ fun FeedScreen(
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
     val downloadingIds by viewModel.downloadingIds.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val seenUndoEvent by viewModel.seenUndoEvent.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
@@ -117,6 +125,21 @@ fun FeedScreen(
         statusMessage?.let { msg ->
             snackbarHostState.showSnackbar(msg)
             viewModel.clearMessage()
+        }
+    }
+
+    LaunchedEffect(seenUndoEvent) {
+        seenUndoEvent?.let { event ->
+            val result = snackbarHostState.showSnackbar(
+                message = "Marked ${event.arxivId} as seen",
+                actionLabel = "Undo",
+                duration = SnackbarDuration.Short
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                viewModel.undoMarkAsSeen(event)
+            } else {
+                viewModel.clearSeenUndoEvent()
+            }
         }
     }
 
@@ -145,10 +168,11 @@ fun FeedScreen(
                 selectedCategory == "All" ||
                 selectedCategory in paper.categoryList
             val filterMatch = when (selectedFilter) {
-                FeedFilter.ALL -> true
+                FeedFilter.ALL -> paper.readState != ReadState.READ
                 FeedFilter.SAVED -> paper.isSaved
                 FeedFilter.LIKED -> paper.reaction == Reaction.LIKE
                 FeedFilter.DISLIKED -> paper.reaction == Reaction.DISLIKE
+                FeedFilter.HISTORY -> paper.readState == ReadState.READ
             }
             categoryMatch && filterMatch
         }
@@ -172,6 +196,7 @@ fun FeedScreen(
                                 FeedFilter.SAVED -> "Watch later"
                                 FeedFilter.LIKED -> "Liked"
                                 FeedFilter.DISLIKED -> "Disliked"
+                                FeedFilter.HISTORY -> "History"
                             },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
@@ -195,6 +220,28 @@ fun FeedScreen(
                     scrolledContainerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
+                    IconButton(
+                        onClick = {
+                            viewModel.selectFilter(
+                                if (selectedFilter == FeedFilter.HISTORY) FeedFilter.ALL else FeedFilter.HISTORY
+                            )
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = if (selectedFilter == FeedFilter.HISTORY) {
+                                "Back to Feed"
+                            } else {
+                                "Seen history"
+                            },
+                            tint = if (selectedFilter == FeedFilter.HISTORY) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+
                     Box {
                         IconButton(onClick = { showTextSizeMenu = true }) {
                             Icon(
@@ -245,16 +292,16 @@ fun FeedScreen(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp
             ) {
-                FeedFilter.entries.forEach { filter ->
+                BOTTOM_BAR_FILTERS.forEach { filter ->
                     val selected = selectedFilter == filter
                     val count = when (filter) {
-                        FeedFilter.ALL -> 0
+                        FeedFilter.ALL, FeedFilter.HISTORY -> 0
                         FeedFilter.SAVED -> savedCount
                         FeedFilter.LIKED -> likedCount
                         FeedFilter.DISLIKED -> dislikedCount
                     }
                     val icon = when (filter) {
-                        FeedFilter.ALL -> if (selected) Icons.AutoMirrored.Filled.Article else Icons.AutoMirrored.Outlined.Article
+                        FeedFilter.ALL, FeedFilter.HISTORY -> if (selected) Icons.AutoMirrored.Filled.Article else Icons.AutoMirrored.Outlined.Article
                         FeedFilter.SAVED -> if (selected) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder
                         FeedFilter.LIKED -> if (selected) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp
                         FeedFilter.DISLIKED -> if (selected) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown
@@ -264,6 +311,7 @@ fun FeedScreen(
                         FeedFilter.SAVED -> "Saved"
                         FeedFilter.LIKED -> "Liked"
                         FeedFilter.DISLIKED -> "Disliked"
+                        FeedFilter.HISTORY -> "History"
                     }
 
                     NavigationBarItem(
@@ -348,10 +396,12 @@ fun FeedScreen(
                             selectedFilter == FeedFilter.SAVED -> "Nothing saved yet"
                             selectedFilter == FeedFilter.LIKED -> "No liked papers yet"
                             selectedFilter == FeedFilter.DISLIKED -> "No disliked papers"
-                            else -> "No papers in $selectedCategory"
+                            selectedFilter == FeedFilter.HISTORY -> "No seen papers yet"
+                            else -> "All caught up in $selectedCategory"
                         }
                         val emptyBody = when {
                             papers.isEmpty() -> "Tap the sync button above to fetch the latest cs.AI and cs.LG papers."
+                            selectedFilter == FeedFilter.HISTORY -> "Papers you mark as seen appear here and are never deleted."
                             selectedFilter != FeedFilter.ALL -> "Use the bookmark, like, or dislike icon on any card."
                             else -> "Tap below to fetch the latest papers for $selectedCategory from arXiv."
                         }
@@ -410,6 +460,13 @@ fun FeedScreen(
                             onEditNote = {
                                 noteDraft = paper.personalNote
                                 notePaper = paper
+                            },
+                            onToggleSeen = {
+                                if (paper.readState == ReadState.READ) {
+                                    viewModel.restoreToFeed(paper)
+                                } else {
+                                    viewModel.markAsSeen(paper)
+                                }
                             }
                         )
                     }
@@ -657,7 +714,8 @@ private fun PaperCard(
     onToggleSaved: () -> Unit,
     onLike: () -> Unit,
     onDislike: () -> Unit,
-    onEditNote: () -> Unit
+    onEditNote: () -> Unit,
+    onToggleSeen: () -> Unit
 ) {
     val titleStyle = MaterialTheme.typography.titleMedium.scaled(textScale)
     val authorsStyle = MaterialTheme.typography.bodySmall.scaled(textScale)
@@ -686,11 +744,32 @@ private fun PaperCard(
                     hasPdf = paper.hasPdf,
                     textStyle = chipStyle
                 )
-                Text(
-                    text = "${paper.publishedDate} · ${paper.arxivId}",
-                    style = metaStyle,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${paper.publishedDate} · ${paper.arxivId}",
+                        style = metaStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    IconButton(
+                        onClick = onToggleSeen,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        val isSeen = paper.readState == ReadState.READ
+                        Icon(
+                            imageVector = if (isSeen) Icons.Outlined.Restore else Icons.Outlined.Done,
+                            contentDescription = if (isSeen) "Restore to Feed" else "Mark as seen",
+                            tint = if (isSeen) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))

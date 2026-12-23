@@ -36,6 +36,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Done
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.PictureAsPdf
@@ -201,6 +202,32 @@ fun ReaderScreen(
                 ),
                 actions = {
                     paper?.let { currentPaper ->
+                        val isSeen = currentPaper.readState == ReadState.READ
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val next = if (isSeen) ReadState.UNREAD else ReadState.READ
+                                    paperDao.updateReadState(currentPaper.arxivId, next)
+                                    snackbarHostState.showSnackbar(
+                                        if (next == ReadState.READ) {
+                                            "Marked as seen (moved to History)"
+                                        } else {
+                                            "Restored to Feed"
+                                        }
+                                    )
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Done,
+                                contentDescription = if (isSeen) "Restore to Feed" else "Mark as seen",
+                                tint = if (isSeen) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 noteDraft = currentPaper.personalNote
