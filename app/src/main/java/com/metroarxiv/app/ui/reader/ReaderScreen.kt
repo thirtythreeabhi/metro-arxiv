@@ -76,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -348,6 +349,10 @@ fun ReaderScreen(
                         file = File(currentPaper.localHtmlPath),
                         initialScrollY = currentPaper.scrollPosition,
                         textZoom = fontZoom,
+                        bgColor = MaterialTheme.colorScheme.background,
+                        textColor = MaterialTheme.colorScheme.onBackground,
+                        accentColor = MaterialTheme.colorScheme.primary,
+                        surfaceColor = MaterialTheme.colorScheme.surfaceVariant,
                         onScrollChanged = { y -> persistHtmlProgress(y) }
                     )
                 }
@@ -423,15 +428,62 @@ fun ReaderScreen(
     }
 }
 
+private fun Color.toCssHex(): String {
+    val argb = toArgb()
+    return String.format("#%06X", 0xFFFFFF and argb)
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun OfflineHtmlReader(
     file: File,
     initialScrollY: Int,
     textZoom: Int,
+    bgColor: Color,
+    textColor: Color,
+    accentColor: Color,
+    surfaceColor: Color,
     onScrollChanged: (Int) -> Unit
 ) {
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val bgHex = bgColor.toCssHex()
+    val fgHex = textColor.toCssHex()
+    val accentHex = accentColor.toCssHex()
+    val surfaceHex = surfaceColor.toCssHex()
+
+    val themedHtml by produceState<String?>(initialValue = null, file, bgHex, fgHex, accentHex, surfaceHex) {
+        value = withContext(Dispatchers.IO) {
+            try {
+                val raw = file.readText()
+                val injectedStyle = """
+                    <style id="metro-arxiv-theme">
+                      html, body, main, article, .ltx_page_main, .ltx_page_content {
+                        background-color: $bgHex !important;
+                        color: $fgHex !important;
+                      }
+                      h1, h2, h3, h4, h5, h6, p, li, span, td, th, figcaption, div {
+                        color: $fgHex !important;
+                      }
+                      a, a * {
+                        color: $accentHex !important;
+                      }
+                      pre, code, blockquote, table, .ltx_framed, .ltx_note {
+                        background-color: $surfaceHex !important;
+                        color: $fgHex !important;
+                      }
+                    </style>
+                """.trimIndent()
+                val headEnd = raw.indexOf("</head>", ignoreCase = true)
+                if (headEnd >= 0) {
+                    raw.substring(0, headEnd) + injectedStyle + raw.substring(headEnd)
+                } else {
+                    injectedStyle + raw
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
 
     DisposableEffect(Unit) {
         onDispose {
@@ -442,10 +494,19 @@ private fun OfflineHtmlReader(
         }
     }
 
+    val htmlContent = themedHtml
+    if (htmlContent == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+        return
+    }
+
     AndroidView(
         modifier = Modifier.fillMaxSize(),
         factory = { ctx ->
             WebView(ctx).apply {
+                setBackgroundColor(bgColor.toArgb())
                 settings.apply {
                     allowFileAccess = true
                     allowContentAccess = false
@@ -476,12 +537,19 @@ private fun OfflineHtmlReader(
                         onScrollChanged(scrollY)
                     }
                 }
-                loadUrl(Uri.fromFile(file).toString())
+                loadDataWithBaseURL(
+                    Uri.fromFile(file).toString(),
+                    htmlContent,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
                 webViewRef = this
             }
         },
         update = { webView ->
             webView.settings.textZoom = textZoom
+            webView.setBackgroundColor(bgColor.toArgb())
         }
     )
 }

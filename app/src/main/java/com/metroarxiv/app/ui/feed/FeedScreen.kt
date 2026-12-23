@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Done
@@ -51,6 +52,7 @@ import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Restore
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -143,6 +145,7 @@ fun FeedScreen(
     val papers by viewModel.papers.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val selectedFilter by viewModel.selectedFilter.collectAsStateWithLifecycle()
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val cardTextScale by viewModel.cardTextScale.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val isLoadingMore by viewModel.isLoadingMore.collectAsStateWithLifecycle()
@@ -160,6 +163,7 @@ fun FeedScreen(
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var customCategoryDraft by remember { mutableStateOf("") }
     var showTextSizeMenu by remember { mutableStateOf(false) }
+    var isSearchActive by remember { mutableStateOf(false) }
 
     // Pure GPU translation state (0f = visible, -topBarHeightPx / +bottomBarHeightPx = hidden).
     // Updating graphicsLayer translationY avoids any LazyColumn relayout during scroll.
@@ -237,7 +241,8 @@ fun FeedScreen(
     val likedCount = remember(papers) { papers.count { it.reaction == Reaction.LIKE } }
     val dislikedCount = remember(papers) { papers.count { it.reaction == Reaction.DISLIKE } }
 
-    val filteredPapers = remember(papers, selectedCategory, selectedFilter) {
+    val filteredPapers = remember(papers, selectedCategory, selectedFilter, searchQuery) {
+        val needle = searchQuery.trim().lowercase()
         papers.filter { paper ->
             val categoryMatch = selectedFilter != FeedFilter.ALL ||
                 selectedCategory == "All" ||
@@ -249,11 +254,18 @@ fun FeedScreen(
                 FeedFilter.DISLIKED -> paper.reaction == Reaction.DISLIKE
                 FeedFilter.HISTORY -> paper.readState == ReadState.READ
             }
-            categoryMatch && filterMatch
+            val searchMatch = needle.isEmpty() ||
+                paper.title.lowercase().contains(needle) ||
+                paper.authors.lowercase().contains(needle) ||
+                paper.abstract.lowercase().contains(needle) ||
+                paper.categories.lowercase().contains(needle) ||
+                paper.arxivId.lowercase().contains(needle) ||
+                paper.personalNote.lowercase().contains(needle)
+            categoryMatch && filterMatch && searchMatch
         }
     }
 
-    val shouldHideBars = barsHidden && filteredPapers.isNotEmpty() && !showTextSizeMenu
+    val shouldHideBars = barsHidden && filteredPapers.isNotEmpty() && !showTextSizeMenu && !isSearchActive
     val topBarOffset by animateFloatAsState(
         targetValue = if (shouldHideBars) -topBarHeightPx else 0f,
         animationSpec = tween(durationMillis = 180),
@@ -458,32 +470,43 @@ fun FeedScreen(
         ) {
             TopAppBar(
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = when (selectedFilter) {
-                                FeedFilter.ALL -> "MetroArxiv"
-                                FeedFilter.SAVED -> "Watch later"
-                                FeedFilter.LIKED -> "Liked"
-                                FeedFilter.DISLIKED -> "Disliked"
-                                FeedFilter.HISTORY -> "History"
-                            },
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface
+                    if (isSearchActive) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = viewModel::updateSearchQuery,
+                            placeholder = { Text("Search title, author, note…") },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(999.dp)
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "${filteredPapers.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                text = when (selectedFilter) {
+                                    FeedFilter.ALL -> "MetroArxiv"
+                                    FeedFilter.SAVED -> "Watch later"
+                                    FeedFilter.LIKED -> "Liked"
+                                    FeedFilter.DISLIKED -> "Disliked"
+                                    FeedFilter.HISTORY -> "History"
+                                },
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(999.dp)
+                            ) {
+                                Text(
+                                    text = "${filteredPapers.size}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
                     }
                 },
@@ -491,70 +514,91 @@ fun FeedScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
-                    IconButton(
-                        onClick = {
-                            viewModel.selectFilter(
-                                if (selectedFilter == FeedFilter.HISTORY) FeedFilter.ALL else FeedFilter.HISTORY
+                    if (isSearchActive) {
+                        IconButton(
+                            onClick = {
+                                viewModel.updateSearchQuery("")
+                                isSearchActive = false
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Close,
+                                contentDescription = "Close search"
                             )
                         }
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = if (selectedFilter == FeedFilter.HISTORY) {
-                                "Back to Feed"
-                            } else {
-                                "Seen history"
-                            },
-                            tint = if (selectedFilter == FeedFilter.HISTORY) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-
-                    Box {
-                        IconButton(onClick = { showTextSizeMenu = true }) {
+                    } else {
+                        IconButton(onClick = { isSearchActive = true }) {
                             Icon(
-                                imageVector = Icons.Outlined.FormatSize,
-                                contentDescription = "Appearance",
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = "Search papers",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        DropdownMenu(
-                            expanded = showTextSizeMenu,
-                            onDismissRequest = { showTextSizeMenu = false }
+                        IconButton(
+                            onClick = {
+                                viewModel.selectFilter(
+                                    if (selectedFilter == FeedFilter.HISTORY) FeedFilter.ALL else FeedFilter.HISTORY
+                                )
+                            }
                         ) {
-                            AppearanceMenuContent(
-                                scale = cardTextScale,
-                                currentTheme = currentTheme,
-                                onSelectTheme = onSelectTheme,
-                                onDecrease = viewModel::decreaseTextSize,
-                                onIncrease = viewModel::increaseTextSize,
-                                onReset = viewModel::resetTextSize
+                            Icon(
+                                imageVector = Icons.Outlined.History,
+                                contentDescription = if (selectedFilter == FeedFilter.HISTORY) {
+                                    "Back to Feed"
+                                } else {
+                                    "Seen history"
+                                },
+                                tint = if (selectedFilter == FeedFilter.HISTORY) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                }
                             )
                         }
-                    }
 
-                    IconButton(
-                        onClick = viewModel::syncNow,
-                        enabled = !isSyncing && !isLoadingMore
-                    ) {
-                        if (isSyncing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.Sync,
-                                contentDescription = if (selectedCategory == "All") {
-                                    "Sync latest papers"
-                                } else {
-                                    "Sync latest in $selectedCategory"
-                                },
-                                tint = MaterialTheme.colorScheme.primary
-                            )
+                        Box {
+                            IconButton(onClick = { showTextSizeMenu = true }) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FormatSize,
+                                    contentDescription = "Appearance",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showTextSizeMenu,
+                                onDismissRequest = { showTextSizeMenu = false }
+                            ) {
+                                AppearanceMenuContent(
+                                    scale = cardTextScale,
+                                    currentTheme = currentTheme,
+                                    onSelectTheme = onSelectTheme,
+                                    onDecrease = viewModel::decreaseTextSize,
+                                    onIncrease = viewModel::increaseTextSize,
+                                    onReset = viewModel::resetTextSize
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = viewModel::syncNow,
+                            enabled = !isSyncing && !isLoadingMore
+                        ) {
+                            if (isSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.Sync,
+                                    contentDescription = if (selectedCategory == "All") {
+                                        "Sync latest papers"
+                                    } else {
+                                        "Sync latest in $selectedCategory"
+                                    },
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }

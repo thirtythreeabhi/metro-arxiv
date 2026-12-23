@@ -46,6 +46,9 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedFilter = MutableStateFlow(FeedFilter.ALL)
     val selectedFilter: StateFlow<FeedFilter> = _selectedFilter.asStateFlow()
 
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
     private val _cardTextScale = MutableStateFlow(loadTextScale())
     val cardTextScale: StateFlow<Float> = _cardTextScale.asStateFlow()
 
@@ -70,6 +73,10 @@ class FeedViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectFilter(filter: FeedFilter) {
         _selectedFilter.value = filter
+    }
+
+    fun updateSearchQuery(query: String) {
+        _searchQuery.value = query
     }
 
     fun increaseTextSize() {
