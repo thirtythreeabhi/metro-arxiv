@@ -1,5 +1,11 @@
 package com.metroarxiv.app.ui.feed
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -83,6 +90,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -120,13 +130,37 @@ fun FeedScreen(
     val seenUndoEvent by viewModel.seenUndoEvent.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
-    val scrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
+    val listState = rememberLazyListState()
 
+    var barsVisible by remember { mutableStateOf(true) }
     var notePaper by remember { mutableStateOf<PaperEntity?>(null) }
     var noteDraft by remember { mutableStateOf("") }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var customCategoryDraft by remember { mutableStateOf("") }
     var showTextSizeMenu by remember { mutableStateOf(false) }
+
+    val autoHideConnection = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y < -12f && !showTextSizeMenu) {
+                    barsVisible = false
+                } else if (available.y > 12f) {
+                    barsVisible = true
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(selectedFilter, selectedCategory) {
+        barsVisible = true
+    }
+
+    LaunchedEffect(listState.canScrollBackward) {
+        if (!listState.canScrollBackward) {
+            barsVisible = true
+        }
+    }
 
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
@@ -186,13 +220,18 @@ fun FeedScreen(
     }
 
     Scaffold(
-        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
+        modifier = Modifier.nestedScroll(autoHideConnection),
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            TopAppBar(
-                scrollBehavior = scrollBehavior,
-                title = {
+            AnimatedVisibility(
+                visible = barsVisible || filteredPapers.isEmpty() || showTextSizeMenu,
+                enter = expandVertically(animationSpec = tween(220)) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(animationSpec = tween(220)) + fadeOut(animationSpec = tween(150))
+            ) {
+                Column {
+                    TopAppBar(
+                        title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -295,9 +334,67 @@ fun FeedScreen(
                     }
                 }
             )
+                    if (selectedFilter == FeedFilter.ALL) {
+                        Surface(color = MaterialTheme.colorScheme.surface) {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                items(availableCategories) { category ->
+                                    FilterChip(
+                                        selected = selectedCategory == category,
+                                        onClick = { viewModel.selectCategory(category) },
+                                        label = {
+                                            Text(
+                                                text = category,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        },
+                                        modifier = Modifier.height(32.dp),
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                    )
+                                }
+                                item {
+                                    AssistChip(
+                                        onClick = {
+                                            customCategoryDraft = ""
+                                            showAddCategoryDialog = true
+                                        },
+                                        label = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Add,
+                                                contentDescription = "Fetch another category",
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        },
+                                        modifier = Modifier.height(32.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                }
+            }
         },
         bottomBar = {
-            NavigationBar(
+            AnimatedVisibility(
+                visible = barsVisible || filteredPapers.isEmpty(),
+                enter = expandVertically(
+                    expandFrom = Alignment.Bottom,
+                    animationSpec = tween(220)
+                ) + fadeIn(animationSpec = tween(180)),
+                exit = shrinkVertically(
+                    shrinkTowards = Alignment.Bottom,
+                    animationSpec = tween(220)
+                ) + fadeOut(animationSpec = tween(150))
+            ) {
+                NavigationBar(
                 containerColor = MaterialTheme.colorScheme.surface,
                 tonalElevation = 2.dp
             ) {
@@ -339,6 +436,7 @@ fun FeedScreen(
                     )
                 }
             }
+            }
         }
     ) { innerPadding ->
         Column(
@@ -346,52 +444,6 @@ fun FeedScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (selectedFilter == FeedFilter.ALL) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        items(availableCategories) { category ->
-                            FilterChip(
-                                selected = selectedCategory == category,
-                                onClick = { viewModel.selectCategory(category) },
-                                label = {
-                                    Text(
-                                        text = category,
-                                        style = MaterialTheme.typography.labelMedium
-                                    )
-                                },
-                                modifier = Modifier.height(32.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            )
-                        }
-                        item {
-                            AssistChip(
-                                onClick = {
-                                    customCategoryDraft = ""
-                                    showAddCategoryDialog = true
-                                },
-                                label = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Add,
-                                        contentDescription = "Fetch another category",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                },
-                                modifier = Modifier.height(32.dp)
-                            )
-                        }
-                    }
-                }
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
-
             if (filteredPapers.isEmpty()) {
                 Box(
                     modifier = Modifier
@@ -446,6 +498,7 @@ fun FeedScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
