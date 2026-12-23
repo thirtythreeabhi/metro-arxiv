@@ -1,5 +1,7 @@
 package com.metroarxiv.app.ui.feed
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Article
@@ -79,6 +82,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -91,6 +95,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.metroarxiv.app.data.PaperEntity
 import com.metroarxiv.app.data.Reaction
 import com.metroarxiv.app.data.ReadState
+import com.metroarxiv.app.ui.theme.AppTheme
 import kotlin.math.roundToInt
 
 private val SUGGESTED_CATEGORIES = listOf("cs.CL", "cs.CV", "cs.RO", "cs.CR", "cs.NE", "stat.ML", "math.OC")
@@ -99,6 +104,8 @@ private val BOTTOM_BAR_FILTERS = listOf(FeedFilter.ALL, FeedFilter.SAVED, FeedFi
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun FeedScreen(
+    currentTheme: AppTheme,
+    onSelectTheme: (AppTheme) -> Unit,
     onOpenPaper: (arxivId: String, mode: String?) -> Unit,
     viewModel: FeedViewModel = viewModel()
 ) {
@@ -254,8 +261,10 @@ fun FeedScreen(
                             expanded = showTextSizeMenu,
                             onDismissRequest = { showTextSizeMenu = false }
                         ) {
-                            TextSizeMenuContent(
+                            AppearanceMenuContent(
                                 scale = cardTextScale,
+                                currentTheme = currentTheme,
+                                onSelectTheme = onSelectTheme,
                                 onDecrease = viewModel::decreaseTextSize,
                                 onIncrease = viewModel::increaseTextSize,
                                 onReset = viewModel::resetTextSize
@@ -616,9 +625,12 @@ fun FeedScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TextSizeMenuContent(
+private fun AppearanceMenuContent(
     scale: Float,
+    currentTheme: AppTheme,
+    onSelectTheme: (AppTheme) -> Unit,
     onDecrease: () -> Unit,
     onIncrease: () -> Unit,
     onReset: () -> Unit
@@ -628,9 +640,11 @@ private fun TextSizeMenuContent(
     val percent = (scale * 100f).roundToInt()
 
     Column(
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+        modifier = Modifier
+            .width(232.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Text(
             text = "Card text size",
@@ -690,6 +704,65 @@ private fun TextSizeMenuContent(
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
                         }
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+        Text(
+            text = "Theme",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            AppTheme.entries.forEach { theme ->
+                val selected = theme == currentTheme
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .width(56.dp)
+                        .clickable { onSelectTheme(theme) }
+                ) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(theme.swatchColor)
+                            .border(
+                                width = if (selected) 2.5.dp else 1.dp,
+                                color = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outline
+                                },
+                                shape = CircleShape
+                            )
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(12.dp)
+                                .clip(CircleShape)
+                                .background(theme.swatchAccent)
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = theme.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1
                     )
                 }
             }
