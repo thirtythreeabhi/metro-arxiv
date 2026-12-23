@@ -83,6 +83,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -122,6 +124,7 @@ fun ReaderScreen(
     val prefs = remember(app) { app.getSharedPreferences("metro_arxiv_prefs", Context.MODE_PRIVATE) }
 
     var fontZoom by remember { mutableIntStateOf(prefs.getInt("reader_font_zoom", 100).coerceIn(70, 180)) }
+    var useSerif by remember { mutableStateOf(prefs.getBoolean("reader_use_serif", false)) }
     var invertPdf by remember { mutableStateOf(prefs.getBoolean("reader_invert_pdf", false)) }
     var isDownloading by remember { mutableStateOf(false) }
     var showNoteDialog by remember { mutableStateOf(false) }
@@ -305,6 +308,20 @@ fun ReaderScreen(
                         }
                     }
                     if (activeMode == ReaderMode.HTML || activeMode == null) {
+                        TextButton(
+                            onClick = {
+                                val next = !useSerif
+                                useSerif = next
+                                prefs.edit().putBoolean("reader_use_serif", next).apply()
+                            },
+                            contentPadding = PaddingValues(horizontal = 6.dp)
+                        ) {
+                            Text(
+                                text = if (useSerif) "Serif" else "Sans",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = if (useSerif) FontFamily.Serif else FontFamily.SansSerif
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val next = (fontZoom - 10).coerceAtLeast(70)
@@ -382,6 +399,7 @@ fun ReaderScreen(
                         file = File(currentPaper.localHtmlPath),
                         initialScrollY = currentPaper.scrollPosition,
                         textZoom = fontZoom,
+                        useSerif = useSerif,
                         bgColor = MaterialTheme.colorScheme.background,
                         textColor = MaterialTheme.colorScheme.onBackground,
                         accentColor = MaterialTheme.colorScheme.primary,
@@ -415,6 +433,7 @@ fun ReaderScreen(
                     AbstractFallbackView(
                         paper = currentPaper,
                         fontZoom = fontZoom,
+                        useSerif = useSerif,
                         isDownloading = isDownloading,
                         onDownload = { download(preferPdfOnly = false) },
                         onDownloadPdf = { download(preferPdfOnly = true) }
@@ -474,6 +493,7 @@ private fun OfflineHtmlReader(
     file: File,
     initialScrollY: Int,
     textZoom: Int,
+    useSerif: Boolean,
     bgColor: Color,
     textColor: Color,
     accentColor: Color,
@@ -485,8 +505,17 @@ private fun OfflineHtmlReader(
     val fgHex = textColor.toCssHex()
     val accentHex = accentColor.toCssHex()
     val surfaceHex = surfaceColor.toCssHex()
+    val fontFamilyCss = if (useSerif) "Georgia, serif" else "system-ui, -apple-system, sans-serif"
 
-    val themedHtml by produceState<String?>(initialValue = null, file, bgHex, fgHex, accentHex, surfaceHex) {
+    val themedHtml by produceState<String?>(
+        initialValue = null,
+        file,
+        bgHex,
+        fgHex,
+        accentHex,
+        surfaceHex,
+        fontFamilyCss
+    ) {
         value = withContext(Dispatchers.IO) {
             try {
                 val raw = file.readText()
@@ -495,6 +524,8 @@ private fun OfflineHtmlReader(
                       html, body, main, article, .ltx_page_main, .ltx_page_content {
                         background-color: $bgHex !important;
                         color: $fgHex !important;
+                        font-family: $fontFamilyCss !important;
+                        line-height: 1.55 !important;
                       }
                       h1, h2, h3, h4, h5, h6, p, li, span, td, th, figcaption, div {
                         color: $fgHex !important;
@@ -721,7 +752,7 @@ private fun LegacyPdfRendererViewer(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFFE5E7EB)),
+            .background(MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -783,11 +814,13 @@ private fun LegacyPdfRendererViewer(
 private fun AbstractFallbackView(
     paper: PaperEntity,
     fontZoom: Int,
+    useSerif: Boolean,
     isDownloading: Boolean,
     onDownload: () -> Unit,
     onDownloadPdf: () -> Unit
 ) {
     val scale = fontZoom / 100f
+    val fontFamily = if (useSerif) FontFamily.Serif else FontFamily.SansSerif
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -797,6 +830,7 @@ private fun AbstractFallbackView(
         Text(
             text = paper.title,
             style = MaterialTheme.typography.headlineSmall.copy(
+                fontFamily = fontFamily,
                 fontSize = MaterialTheme.typography.headlineSmall.fontSize * scale,
                 lineHeight = MaterialTheme.typography.headlineSmall.lineHeight * scale
             ),
@@ -806,10 +840,11 @@ private fun AbstractFallbackView(
         Text(
             text = paper.authors,
             style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.Medium,
                 fontSize = MaterialTheme.typography.bodyMedium.fontSize * scale,
                 lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * scale
             ),
-            color = MaterialTheme.colorScheme.primary
+            color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Spacer(modifier = Modifier.height(4.dp))
         Text(
@@ -821,8 +856,9 @@ private fun AbstractFallbackView(
         Text(
             text = paper.abstract,
             style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = fontFamily,
                 fontSize = MaterialTheme.typography.bodyMedium.fontSize * scale,
-                lineHeight = MaterialTheme.typography.bodyMedium.lineHeight * scale
+                lineHeight = MaterialTheme.typography.bodyMedium.fontSize * scale * 1.55f
             ),
             color = MaterialTheme.colorScheme.onSurface
         )

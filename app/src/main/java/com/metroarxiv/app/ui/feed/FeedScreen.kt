@@ -4,11 +4,16 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -24,6 +29,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,6 +53,7 @@ import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
@@ -56,9 +63,11 @@ import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.SearchOff
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material.icons.outlined.ThumbUp
@@ -78,11 +87,13 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -98,10 +109,12 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,6 +144,7 @@ import com.metroarxiv.app.data.PaperEntity
 import com.metroarxiv.app.data.Reaction
 import com.metroarxiv.app.data.ReadState
 import com.metroarxiv.app.ui.theme.AppTheme
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 private val SUGGESTED_CATEGORIES = listOf("cs.CL", "cs.CV", "cs.RO", "cs.CR", "cs.NE", "stat.ML", "math.OC")
@@ -171,6 +185,10 @@ fun FeedScreen(
     val haptic = LocalHapticFeedback.current
     val context = LocalContext.current
     val searchFocusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { listState.firstVisibleItemIndex >= 4 }
+    }
 
     var notePaper by remember { mutableStateOf<PaperEntity?>(null) }
     var noteDraft by remember { mutableStateOf("") }
@@ -215,7 +233,10 @@ fun FeedScreen(
             title = typography.titleMedium.scaled(cardTextScale),
             authors = typography.bodySmall.scaled(cardTextScale).copy(fontWeight = FontWeight.Medium),
             meta = typography.bodySmall.scaled(cardTextScale),
-            body = typography.bodyMedium.scaled(cardTextScale),
+            body = typography.bodyMedium.copy(
+                fontSize = typography.bodyMedium.fontSize * cardTextScale,
+                lineHeight = typography.bodyMedium.fontSize * cardTextScale * 1.5f
+            ),
             chip = typography.labelMedium.scaled(cardTextScale)
         )
     }
@@ -317,6 +338,21 @@ fun FeedScreen(
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    val emptyIcon = when {
+                        searchQuery.isNotBlank() -> Icons.Outlined.SearchOff
+                        selectedFilter == FeedFilter.SAVED -> Icons.Outlined.BookmarkBorder
+                        selectedFilter == FeedFilter.LIKED -> Icons.Outlined.ThumbUp
+                        selectedFilter == FeedFilter.DISLIKED -> Icons.Outlined.ThumbDown
+                        selectedFilter == FeedFilter.HISTORY -> Icons.Outlined.History
+                        else -> Icons.Outlined.CheckCircle
+                    }
+                    Icon(
+                        imageVector = emptyIcon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
                     val emptyTitle = when {
                         papers.isEmpty() -> "No papers cached yet"
                         selectedFilter == FeedFilter.SAVED -> "Nothing saved yet"
@@ -755,6 +791,34 @@ fun FeedScreen(
                         label = { Text(label) }
                     )
                 }
+            }
+        }
+
+        // Scroll-to-top floating pill (appears only when deep in the feed)
+        AnimatedVisibility(
+            visible = showScrollToTop && filteredPapers.isNotEmpty(),
+            enter = fadeIn(tween(150)) + scaleIn(tween(150)),
+            exit = fadeOut(tween(150)) + scaleOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(
+                    end = 16.dp,
+                    bottom = if (shouldHideBars) {
+                        navBarBottom + 16.dp
+                    } else {
+                        with(density) { bottomBarHeightPx.toDp() } + 12.dp
+                    }
+                )
+        ) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { listState.animateScrollToItem(0) } },
+                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowUp,
+                    contentDescription = "Scroll to top"
+                )
             }
         }
 
@@ -1208,6 +1272,12 @@ private fun PaperCard(
         label = "dislikeScale"
     )
 
+    val accentStripColor = when {
+        paper.isSaved -> MaterialTheme.colorScheme.secondary
+        paper.readState == ReadState.READING -> MaterialTheme.colorScheme.primary
+        else -> null
+    }
+
     Box {
         Card(
             modifier = Modifier
@@ -1220,6 +1290,25 @@ private fun PaperCard(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            if (accentStripColor != null) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .padding(vertical = 10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(3.dp)
+                            .fillMaxHeight()
+                            .background(
+                                color = accentStripColor,
+                                shape = RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
+                            )
+                            .align(Alignment.CenterStart)
+                    )
+                }
+            }
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1293,7 +1382,7 @@ private fun PaperCard(
             Text(
                 text = paper.authors,
                 style = styles.authors,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1579,6 +1668,25 @@ private fun PaperCard(
                     }
                 }
             }
+        }
+        if (isDownloading) {
+            if (downloadPercent != null && downloadPercent > 0) {
+                LinearProgressIndicator(
+                    progress = { downloadPercent / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.BottomCenter)
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .align(Alignment.BottomCenter)
+                )
+            }
+        }
         }
         }
 
