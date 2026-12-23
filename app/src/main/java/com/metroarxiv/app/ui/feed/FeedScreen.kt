@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -1272,12 +1271,6 @@ private fun PaperCard(
         label = "dislikeScale"
     )
 
-    val accentStripColor = when {
-        paper.isSaved -> MaterialTheme.colorScheme.secondary
-        paper.readState == ReadState.READING -> MaterialTheme.colorScheme.primary
-        else -> null
-    }
-
     Box {
         Card(
             modifier = Modifier
@@ -1291,24 +1284,6 @@ private fun PaperCard(
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
         ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            if (accentStripColor != null) {
-                Box(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .padding(vertical = 10.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(3.dp)
-                            .fillMaxHeight()
-                            .background(
-                                color = accentStripColor,
-                                shape = RoundedCornerShape(topEnd = 3.dp, bottomEnd = 3.dp)
-                            )
-                            .align(Alignment.CenterStart)
-                    )
-                }
-            }
         Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
